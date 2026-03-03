@@ -1,6 +1,5 @@
 import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
-import { Analytics } from "@vercel/analytics/next";
 import { Toaster } from "@/components/ui/sonner";
 import { AppSidebar } from "@/components/app-sidebar";
 import "./globals.css";
@@ -31,7 +30,6 @@ export default function RootLayout({
           <div className="mx-auto max-w-7xl px-6 py-8">{children}</div>
         </main>
         <Toaster />
-        <Analytics />
       </body>
     </html>
   );
