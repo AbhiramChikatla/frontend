@@ -1,5 +1,14 @@
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8080";
 
+// ─── Backend wraps every response in ApiResponse<T> ─────────
+export interface ApiResponse<T> {
+  success: boolean;
+  status_code: number;
+  message: string;
+  data: T;
+  timestamp: string;
+}
+
 async function request<T>(
   endpoint: string,
   options: RequestInit = {}
@@ -20,7 +29,21 @@ async function request<T>(
 
   const text = await res.text();
   if (!text) return {} as T;
-  return JSON.parse(text) as T;
+
+  const json = JSON.parse(text);
+
+  // Unwrap ApiResponse envelope if present
+  if (
+    json !== null &&
+    typeof json === "object" &&
+    "success" in json &&
+    "data" in json &&
+    "status_code" in json
+  ) {
+    return json.data as T;
+  }
+
+  return json as T;
 }
 
 function buildQs(params: Record<string, string | number | boolean | undefined | null>): string {
@@ -67,17 +90,17 @@ export const studentsApi = {
   delete: (id: number) =>
     request<void>(`/api/students/${id}`, { method: "DELETE" }),
   enroll: (courseId: number, studentId: number) =>
-    request<Student>("/api/students/enroll", {
+    request<Course>("/api/students/enroll", {
       method: "PUT",
       body: JSON.stringify({ courseId, studentId }),
     }),
   unenroll: (courseId: number, studentId: number) =>
-    request<Student>("/api/students/unenroll", {
+    request<Course>("/api/students/unenroll", {
       method: "PUT",
       body: JSON.stringify({ courseId, studentId }),
     }),
   getCourses: (id: number) =>
-    request<Course[]>(`/api/students/courses/${id}`),
+    request<Course[]>(`/api/students/get-courses/${id}`),
 };
 
 // ─── Profiles ────────────────────────────────────────────────
@@ -116,9 +139,10 @@ export const profilesApi = {
 export const coursesApi = {
   getAll: () => request<Course[]>("/api/courses"),
   getById: (id: number) => request<Course>(`/api/courses/${id}`),
-  getStatistics: () => request<CourseStatistics>("/api/courses/statistics"),
+  getStatistics: (courseId: number) =>
+    request<PaymentStatistics>(`/api/courses/statistics/course/${courseId}`),
   getDuration: (id: number) =>
-    request<number>(`/api/courses/get-course-duration/${id}`),
+    request<string>(`/api/courses/get-course-duration/${id}`),
   /**
    * GET /api/courses/list
    * Params: pageNo, pageSize, sortBy (id,title,description,instructorName), sortDir, title (containing), instructorName (containing)
@@ -147,7 +171,7 @@ export const coursesApi = {
   delete: (id: number) =>
     request<void>(`/api/courses/${id}`, { method: "DELETE" }),
   addModule: (data: CreateModulePayload) =>
-    request<Module>("/api/courses/add-module", {
+    request<Course>("/api/courses/add-module", {
       method: "POST",
       body: JSON.stringify(data),
     }),
@@ -223,7 +247,7 @@ export const couponsApi = {
   /**
    * GET /api/coupons
    * Params: pageNo, pageSize, sortBy (code,discountPercentage,active,expiryDate), sortDir,
-   *   code (containing), minPercentage, maxPercentage, isActive (true/false), expiryDate
+   *   name (coupon code containing), minPercentage, maxPercentage, isActive (true/false), expiryDate
    */
   getInPages: (params: CouponSearchParams) => {
     const qs = buildQs({
@@ -231,7 +255,7 @@ export const couponsApi = {
       pageSize: params.pageSize ?? 10,
       sortBy: params.sortBy ?? "code",
       sortDir: params.sortDir ?? "ASC",
-      code: params.code,
+      name: params.code,
       minPercentage: params.minPercentage,
       maxPercentage: params.maxPercentage,
       isActive: params.isActive,
@@ -251,18 +275,32 @@ export const currencyApi = {
   getAll: () => request<CurrencyRate[]>("/api/currency-rates"),
   getByCode: (code: string) =>
     request<CurrencyRate>(`/api/currency-rates/${code}`),
+  /**
+   * GET /api/currency-rates
+   * Params: pageNo, pageSize, sortBy (id,currencyCode,rateToInr), sortDir, search
+   */
+  getInPages: (params: CurrencySearchParams) => {
+    const qs = buildQs({
+      pageNo: params.pageNo ?? 1,
+      pageSize: params.pageSize ?? 10,
+      sortBy: params.sortBy ?? "id",
+      sortDir: params.sortDir ?? "ASC",
+      search: params.search,
+    });
+    return request<PageResponse<CurrencyRate>>(`/api/currency-rates?${qs}`);
+  },
   create: (data: CreateCurrencyPayload) =>
     request<CurrencyRate>("/api/currency-rates", {
       method: "POST",
       body: JSON.stringify(data),
     }),
-  update: (id: number, data: CreateCurrencyPayload) =>
-    request<CurrencyRate>(`/api/currency-rates/${id}`, {
+  update: (data: CreateCurrencyPayload) =>
+    request<CurrencyRate>("/api/currency-rates", {
       method: "PUT",
       body: JSON.stringify(data),
     }),
-  delete: (id: number) =>
-    request<void>(`/api/currency-rates/${id}`, { method: "DELETE" }),
+  delete: (currencyCode: string) =>
+    request<void>(`/api/currency-rates/${currencyCode}`, { method: "DELETE" }),
 };
 
 // ─── Types ───────────────────────────────────────────────────
@@ -320,6 +358,10 @@ export interface CouponSearchParams extends PageParams {
   expiryDate?: string;
 }
 
+export interface CurrencySearchParams extends PageParams {
+  search?: string;
+}
+
 export interface Profile {
   id: number;
   bio: string;
@@ -348,10 +390,10 @@ export interface Course {
   students?: Student[];
 }
 
-export interface CourseStatistics {
-  totalCourses: number;
-  totalModules: number;
-  averagePrice: number;
+export interface PaymentStatistics {
+  revenue: number;
+  enrollments: number;
+  refunds: number;
 }
 
 export interface Module {

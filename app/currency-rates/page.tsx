@@ -1,7 +1,8 @@
 "use client";
 
-import { useState } from "react";
-import { Plus, Pencil, DollarSign } from "lucide-react";
+import { useState, useCallback } from "react";
+import useSWR from "swr";
+import { Plus, Pencil, Trash2, DollarSign } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -10,21 +11,88 @@ import {
   DialogTitle,
   DialogFooter,
 } from "@/components/ui/dialog";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { PageHeader } from "@/components/page-header";
-import { DataTable } from "@/components/data-table";
+import { DataTable, type Column } from "@/components/data-table";
+import { SearchFilterPanel, type FilterField } from "@/components/search-filter-panel";
 import { StatCard } from "@/components/stat-card";
-import { mockCurrencyRates as initialRates } from "@/lib/mock-data";
-import type { CurrencyRate, CreateCurrencyPayload } from "@/lib/api";
+import {
+  currencyApi,
+  type CurrencyRate,
+  type CreateCurrencyPayload,
+  type CurrencySearchParams,
+} from "@/lib/api";
 import { toast } from "sonner";
 
+const filterFields: FilterField[] = [
+  {
+    key: "search",
+    label: "Search",
+    type: "text",
+    placeholder: "Search by currency code...",
+  },
+];
+
 export default function CurrencyRatesPage() {
-  const [rates, setRates] = useState<CurrencyRate[]>(initialRates);
+  const [params, setParams] = useState<CurrencySearchParams>({
+    pageNo: 1,
+    pageSize: 10,
+    sortBy: "id",
+    sortDir: "ASC",
+  });
+  const [filters, setFilters] = useState<Record<string, string>>({
+    search: "",
+  });
   const [formOpen, setFormOpen] = useState(false);
   const [editingRate, setEditingRate] = useState<CurrencyRate | null>(null);
   const [currencyCode, setCurrencyCode] = useState("");
   const [rateToInr, setRateToInr] = useState("");
+  const [deleteTarget, setDeleteTarget] = useState<CurrencyRate | null>(null);
+
+  const buildSearchParams = useCallback(
+    (overrides?: Partial<CurrencySearchParams>): CurrencySearchParams => {
+      const p = { ...params, ...overrides };
+      return {
+        ...p,
+        search: filters.search || undefined,
+      };
+    },
+    [params, filters]
+  );
+
+  const { data, error, isLoading, mutate } = useSWR(
+    ["currency-rates", params, filters],
+    () => currencyApi.getInPages(buildSearchParams()),
+    { keepPreviousData: true }
+  );
+
+  const rates = data?.content ?? [];
+  const totalPages = data?.totalPages ?? 1;
+  const totalElements = data?.totalElements ?? 0;
+
+  const handleSearch = () => {
+    setParams((p) => ({ ...p, pageNo: 1 }));
+  };
+
+  const handleClearFilters = () => {
+    setFilters({ search: "" });
+    setParams((p) => ({ ...p, pageNo: 1 }));
+  };
+
+  const handleSortChange = (sortBy: string, sortDir: "ASC" | "DESC") => {
+    setParams((p) => ({ ...p, sortBy, sortDir, pageNo: 1 }));
+  };
 
   const openForm = (rate?: CurrencyRate) => {
     if (rate) {
@@ -39,42 +107,60 @@ export default function CurrencyRatesPage() {
     setFormOpen(true);
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const data: CreateCurrencyPayload = {
+    const payload: CreateCurrencyPayload = {
       currencyCode: currencyCode.toUpperCase(),
       rateToInr: Number(rateToInr),
     };
 
-    if (editingRate) {
-      setRates((prev) =>
-        prev.map((r) =>
-          r.id === editingRate.id
-            ? { ...r, currencyCode: data.currencyCode, rateToInr: data.rateToInr }
-            : r
-        )
+    try {
+      if (editingRate) {
+        await currencyApi.update(payload);
+        toast.success("Currency rate updated successfully");
+      } else {
+        await currencyApi.create(payload);
+        toast.success("Currency rate created successfully");
+      }
+      setFormOpen(false);
+      setCurrencyCode("");
+      setRateToInr("");
+      setEditingRate(null);
+      mutate();
+    } catch {
+      toast.error(
+        editingRate
+          ? "Failed to update currency rate"
+          : "Failed to create currency rate"
       );
-      toast.success("Currency rate updated successfully");
-    } else {
-      const newRate: CurrencyRate = {
-        id: Math.max(...rates.map((r) => r.id), 0) + 1,
-        ...data,
-      };
-      setRates((prev) => [...prev, newRate]);
-      toast.success("Currency rate created successfully");
     }
-    setFormOpen(false);
   };
 
-  const columns = [
+  const handleDelete = async () => {
+    if (!deleteTarget) return;
+    try {
+      await currencyApi.delete(deleteTarget.currencyCode);
+      toast.success(`Deleted ${deleteTarget.currencyCode}`);
+      setDeleteTarget(null);
+      mutate();
+    } catch {
+      toast.error("Failed to delete currency rate");
+    }
+  };
+
+  const highestRate =
+    rates.length > 0 ? Math.max(...rates.map((r) => r.rateToInr)) : 0;
+
+  const columns: Column<CurrencyRate>[] = [
     {
       header: "ID",
-      accessorKey: "id" as keyof CurrencyRate,
+      accessorKey: "id",
       className: "w-16 font-mono text-xs",
     },
     {
       header: "Currency Code",
-      cell: (row: CurrencyRate) => (
+      sortKey: "currencyCode",
+      cell: (row) => (
         <div className="flex items-center gap-3">
           <div className="flex h-8 w-8 items-center justify-center rounded-md bg-primary/10">
             <span className="text-xs font-bold text-primary">
@@ -89,16 +175,17 @@ export default function CurrencyRatesPage() {
     },
     {
       header: "Rate to INR",
-      cell: (row: CurrencyRate) => (
+      sortKey: "rateToInr",
+      cell: (row) => (
         <span className="font-mono text-sm text-foreground">
-          1 {row.currencyCode} = {row.rateToInr} INR
+          {"1"} {row.currencyCode} = {row.rateToInr} INR
         </span>
       ),
     },
   ];
 
   return (
-    <div className="flex flex-col gap-8">
+    <div className="flex flex-col gap-6">
       <PageHeader
         title="Currency Rates"
         description="Manage currency exchange rates to INR"
@@ -112,31 +199,64 @@ export default function CurrencyRatesPage() {
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
         <StatCard
           title="Total Currencies"
-          value={rates.length}
+          value={totalElements}
           icon={DollarSign}
         />
-        <StatCard
-          title="Base Currency"
-          value="INR"
-          icon={DollarSign}
-        />
+        <StatCard title="Base Currency" value="INR" icon={DollarSign} />
         <StatCard
           title="Highest Rate"
-          value={`${Math.max(...rates.map((r) => r.rateToInr))} INR`}
+          value={highestRate > 0 ? `${highestRate} INR` : "-"}
           icon={DollarSign}
         />
       </div>
 
+      <SearchFilterPanel
+        fields={filterFields}
+        values={filters}
+        onChange={setFilters}
+        onSearch={handleSearch}
+        onClear={handleClearFilters}
+      />
+
       <DataTable
         columns={columns}
         data={rates}
+        page={params.pageNo ?? 1}
+        totalPages={totalPages}
+        totalElements={totalElements}
+        pageSize={params.pageSize ?? 10}
+        onPageChange={(p) => setParams((prev) => ({ ...prev, pageNo: p }))}
+        onPageSizeChange={(s) =>
+          setParams((prev) => ({ ...prev, pageSize: s, pageNo: 1 }))
+        }
+        sortBy={params.sortBy}
+        sortDir={params.sortDir}
+        onSortChange={handleSortChange}
+        loading={isLoading}
         actions={(row) => (
-          <Button variant="ghost" size="sm" onClick={() => openForm(row)}>
-            <Pencil className="h-4 w-4" />
-            <span className="sr-only">Edit</span>
-          </Button>
+          <div className="flex items-center justify-end gap-1">
+            <Button variant="ghost" size="sm" onClick={() => openForm(row)}>
+              <Pencil className="h-4 w-4" />
+              <span className="sr-only">Edit</span>
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => setDeleteTarget(row)}
+              className="text-destructive hover:text-destructive"
+            >
+              <Trash2 className="h-4 w-4" />
+              <span className="sr-only">Delete</span>
+            </Button>
+          </div>
         )}
       />
+
+      {error && (
+        <p className="text-sm text-destructive">
+          Failed to load currency rates. Make sure the backend is running.
+        </p>
+      )}
 
       {/* Create / Edit Dialog */}
       <Dialog open={formOpen} onOpenChange={setFormOpen}>
@@ -148,7 +268,9 @@ export default function CurrencyRatesPage() {
           </DialogHeader>
           <form onSubmit={handleSubmit} className="flex flex-col gap-5">
             <div className="flex flex-col gap-2">
-              <Label htmlFor="currencyCode" className="text-foreground">Currency Code</Label>
+              <Label htmlFor="currencyCode" className="text-foreground">
+                Currency Code
+              </Label>
               <Input
                 id="currencyCode"
                 value={currencyCode}
@@ -156,11 +278,14 @@ export default function CurrencyRatesPage() {
                 placeholder="USD"
                 required
                 maxLength={3}
+                disabled={!!editingRate}
                 className="bg-background border-border font-mono uppercase"
               />
             </div>
             <div className="flex flex-col gap-2">
-              <Label htmlFor="rateToInr" className="text-foreground">Rate to INR</Label>
+              <Label htmlFor="rateToInr" className="text-foreground">
+                Rate to INR
+              </Label>
               <Input
                 id="rateToInr"
                 type="number"
@@ -181,13 +306,39 @@ export default function CurrencyRatesPage() {
               >
                 Cancel
               </Button>
-              <Button type="submit">
-                {editingRate ? "Update" : "Create"}
-              </Button>
+              <Button type="submit">{editingRate ? "Update" : "Create"}</Button>
             </DialogFooter>
           </form>
         </DialogContent>
       </Dialog>
+
+      {/* Delete Confirmation */}
+      <AlertDialog
+        open={!!deleteTarget}
+        onOpenChange={(open) => !open && setDeleteTarget(null)}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete Currency Rate</AlertDialogTitle>
+            <AlertDialogDescription>
+              Are you sure you want to delete the rate for{" "}
+              <span className="font-semibold">
+                {deleteTarget?.currencyCode}
+              </span>
+              ? This action cannot be undone.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={handleDelete}
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+            >
+              Delete
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }
